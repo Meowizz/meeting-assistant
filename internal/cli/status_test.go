@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"bytes"
@@ -6,6 +6,9 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/Meowizz/meeting-assistant/internal/repository"
+	"github.com/Meowizz/meeting-assistant/internal/testdb"
 )
 
 func TestStatusArguments(t *testing.T) {
@@ -30,9 +33,9 @@ func TestStatusArguments(t *testing.T) {
 }
 
 func TestStatusPostgres(t *testing.T) {
-	ctx, conn, dsn := setupTestPostgres(t)
+	ctx, conn, dsn := testdb.Setup(t)
 	t.Setenv("DATABASE_URL", dsn)
-	id, err := createMeeting(ctx, conn, "alice", "demo.txt", []byte("demo"))
+	id, err := repository.CreateMeeting(ctx, conn, "alice", "demo.txt", []byte("demo"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,13 +56,13 @@ func TestStatusPostgres(t *testing.T) {
 		}
 	}
 	check("created", "")
-	job, ok, err := claimNextJob(ctx, conn)
+	job, ok, err := repository.ClaimNextJob(ctx, conn)
 	if err != nil || !ok {
 		t.Fatalf("claim: ok=%v err=%v", ok, err)
 	}
 	check("processing", "")
-	store := postgresJobResults{db: conn}
-	if err := store.failJob(ctx, job.ID, "speech recognition failed"); err != nil {
+	store := repository.NewJobResults(conn)
+	if err := store.FailJob(ctx, job.ID, "speech recognition failed"); err != nil {
 		t.Fatal(err)
 	}
 	check("failed", "speech recognition failed")

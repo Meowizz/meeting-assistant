@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"context"
@@ -7,21 +7,16 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/Meowizz/meeting-assistant/internal/repository"
 	"github.com/jackc/pgx/v5"
 )
 
-func run(args []string, stdout, stderr io.Writer) int {
-	return runWithContext(context.Background(), args, stdout, stderr)
-}
-
-func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flagSet := flag.NewFlagSet("meeting-assistant", flag.ContinueOnError)
 	userID := flagSet.String("user-id", "", "идентификатор пользователя")
 
@@ -88,7 +83,7 @@ func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	defer pgxCon.Close(context.Background())
 
-	meetingID, err := createMeeting(ctx, pgxCon, *userID, filepath.Base(rest[1]), fileData)
+	meetingID, err := repository.CreateMeeting(ctx, pgxCon, *userID, filepath.Base(rest[1]), fileData)
 	if err != nil {
 		fmt.Fprintf(stderr, "save meeting: %v\n", err)
 		return 1
@@ -115,10 +110,10 @@ func showStatus(ctx context.Context, userID string, id int64, out io.Writer) err
 		return err
 	}
 	defer conn.Close(context.Background())
-	if err := ensureUser(ctx, conn, userID); err != nil {
+	if err := repository.EnsureUser(ctx, conn, userID); err != nil {
 		return err
 	}
-	status, err := getMeetingStatus(ctx, conn, userID, id)
+	status, err := repository.GetMeetingStatus(ctx, conn, userID, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errors.New("meeting not found")
 	}
@@ -134,11 +129,4 @@ func showStatus(ctx context.Context, userID string, id int64, out io.Writer) err
 		_, err = fmt.Fprintln(out, "Error:", *status.ErrorMessage)
 	}
 	return err
-}
-
-func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	result := runWithContext(ctx, os.Args[1:], os.Stdout, os.Stderr)
-	stop()
-	os.Exit(result)
 }

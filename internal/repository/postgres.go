@@ -1,4 +1,4 @@
-package main
+package repository
 
 import (
 	"context"
@@ -9,14 +9,14 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-func createMeeting(ctx context.Context, conn *pgx.Conn, userID, fileName string, fileData []byte) (int64, error) {
+func CreateMeeting(ctx context.Context, conn *pgx.Conn, userID, fileName string, fileData []byte) (int64, error) {
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("error open transaction %w", err)
 	}
 	defer tx.Rollback(context.Background())
 
-	if err := ensureUser(ctx, tx, userID); err != nil {
+	if err := EnsureUser(ctx, tx, userID); err != nil {
 		return 0, err
 	}
 
@@ -46,7 +46,7 @@ func createMeeting(ctx context.Context, conn *pgx.Conn, userID, fileName string,
 
 }
 
-type claimedJob struct {
+type ClaimedJob struct {
 	ID        int64
 	MeetingID int64
 	FileData  []byte
@@ -56,9 +56,9 @@ type jobQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-func claimNextJob(ctx context.Context, conn jobQuerier) (claimedJob, bool, error) {
+func ClaimNextJob(ctx context.Context, conn jobQuerier) (ClaimedJob, bool, error) {
 
-	var job claimedJob
+	var job ClaimedJob
 	query := `
 		WITH candidate AS (
 			SELECT id
@@ -91,22 +91,21 @@ func claimNextJob(ctx context.Context, conn jobQuerier) (claimedJob, bool, error
 	return job, true, nil
 }
 
-// A pgx connection and a pgxpool pool both implement this interface.
 type jobExecutor interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 }
 
-type postgresJobResults struct {
+type JobResults struct {
 	db jobExecutor
 }
 
-func (r postgresJobResults) exec(ctx context.Context, statement string, args ...any) (pgconn.CommandTag, error) {
+func (r JobResults) exec(ctx context.Context, statement string, args ...any) (pgconn.CommandTag, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	return r.db.Exec(ctx, statement, args...)
 }
 
-func (r postgresJobResults) saveTranscript(ctx context.Context, jobID, meetingID int64, transcript string) error {
+func (r JobResults) SaveTranscript(ctx context.Context, jobID, meetingID int64, transcript string) error {
 	const query = `
 		WITH transitioned AS (
 			UPDATE processing_jobs
@@ -128,7 +127,7 @@ func (r postgresJobResults) saveTranscript(ctx context.Context, jobID, meetingID
 	return nil
 }
 
-func (r postgresJobResults) saveSummary(ctx context.Context, jobID, meetingID int64, summary string) error {
+func (r JobResults) SaveSummary(ctx context.Context, jobID, meetingID int64, summary string) error {
 	const query = `
 		WITH transitioned AS (
 			UPDATE processing_jobs
@@ -150,7 +149,7 @@ func (r postgresJobResults) saveSummary(ctx context.Context, jobID, meetingID in
 	return nil
 }
 
-func (r postgresJobResults) completeJob(ctx context.Context, jobID int64) error {
+func (r JobResults) CompleteJob(ctx context.Context, jobID int64) error {
 	const query = `
 		UPDATE processing_jobs
 		SET status = 'completed', updated_at = now()
@@ -165,7 +164,7 @@ func (r postgresJobResults) completeJob(ctx context.Context, jobID int64) error 
 	return nil
 }
 
-func (r postgresJobResults) failJob(ctx context.Context, jobID int64, message string) error {
+func (r JobResults) FailJob(ctx context.Context, jobID int64, message string) error {
 	const query = `
 		UPDATE processing_jobs
 		SET status = 'failed', error_message = $2, updated_at = now()
@@ -180,7 +179,7 @@ func (r postgresJobResults) failJob(ctx context.Context, jobID int64, message st
 	return nil
 }
 
-func ensureUser(ctx context.Context, db jobExecutor, userID string) error {
+func EnsureUser(ctx context.Context, db jobExecutor, userID string) error {
 	_, err := db.Exec(ctx, "INSERT INTO users (id) VALUES ($1) ON CONFLICT (id) DO NOTHING", userID)
 	if err != nil {
 		return fmt.Errorf("register user: %w", err)
@@ -188,7 +187,7 @@ func ensureUser(ctx context.Context, db jobExecutor, userID string) error {
 	return nil
 }
 
-type meetingStatus struct {
+type MeetingStatus struct {
 	MeetingID    int64
 	Status       string
 	CreatedAt    time.Time
@@ -196,13 +195,15 @@ type meetingStatus struct {
 	ErrorMessage *string
 }
 
-func getMeetingStatus(ctx context.Context, conn jobQuerier, userID string, meetingID int64) (meetingStatus, error) {
+func GetMeetingStatus(ctx context.Context, conn jobQuerier, userID string, meetingID int64) (MeetingStatus, error) {
 	const query = `
 		SELECT m.id, j.status, m.created_at, j.updated_at, j.error_message
 		FROM meetings AS m JOIN processing_jobs AS j ON j.meeting_id = m.id
 		WHERE m.user_id = $1 AND m.id = $2`
-	var status meetingStatus
+	var status MeetingStatus
 	err := conn.QueryRow(ctx, query, userID, meetingID).Scan(
 		&status.MeetingID, &status.Status, &status.CreatedAt, &status.UpdatedAt, &status.ErrorMessage)
 	return status, err
 }
+
+func NewJobResults(db jobExecutor) JobResults { return JobResults{db: db} }

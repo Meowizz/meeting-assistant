@@ -1,0 +1,139 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Meowizz/meeting-assistant/internal/demo"
+	"github.com/Meowizz/meeting-assistant/internal/testdb"
+)
+
+func TestLoadPostgres(t *testing.T) {
+	ctx, conn, dsn := testdb.Setup(t)
+	t.Setenv("DATABASE_URL", dsn)
+	sample := []byte("Тестовая встреча\n")
+	path := filepath.Join(t.TempDir(), "meeting.txt")
+	if err := os.WriteFile(path, sample, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	for range 2 {
+		stdout.Reset()
+		stderr.Reset()
+		if code := run([]string{"--user-id", "alice", "load", path}, &stdout, &stderr); code != 0 {
+			t.Fatalf("load failed with code %d: %s", code, stderr.String())
+		}
+		fields := strings.Fields(stdout.String())
+		if len(fields) == 0 {
+			t.Fatal("load did not print a meeting ID")
+		}
+		id, err := strconv.ParseInt(fields[len(fields)-1], 10, 64)
+		if err != nil || id <= 0 {
+			t.Fatalf("load output has no valid meeting ID: %q", stdout.String())
+		}
+		var user, filename, status string
+		var data []byte
+		err = conn.QueryRow(ctx, `
+			SELECT m.user_id, m.file_name, m.file_data, j.status
+			FROM meetings m JOIN processing_jobs j ON j.meeting_id = m.id
+			WHERE m.id = $1`, id).Scan(&user, &filename, &data, &status)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if user != "alice" || filename != "meeting.txt" || !bytes.Equal(data, sample) || status != "created" {
+			t.Fatalf("unexpected saved meeting: user=%q file=%q data=%q status=%q", user, filename, data, status)
+		}
+	}
+
+	if _, err := conn.Exec(ctx, "ALTER TABLE processing_jobs ADD CHECK (meeting_id < 0) NOT VALID"); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"--user-id", "bob", "load", path}, &stdout, &stderr); code == 0 || stdout.Len() != 0 || stderr.Len() == 0 {
+		t.Fatalf("failed load returned code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	var users, meetings, jobs int
+	err := conn.QueryRow(ctx, `
+		SELECT (SELECT count(*) FROM users),
+		       (SELECT count(*) FROM meetings),
+		       (SELECT count(*) FROM processing_jobs)`).Scan(&users, &meetings, &jobs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if users != 1 || meetings != 2 || jobs != 2 {
+		t.Fatalf("after rollback: users=%d meetings=%d jobs=%d, want 1/2/2", users, meetings, jobs)
+	}
+}
+
+func TestWorkerCommandProcessesLoad(t *testing.T) {
+	ctx, conn, dsn := testdb.Setup(t)
+	t.Setenv("DATABASE_URL", dsn)
+	workerCtx, stop := context.WithCancel(ctx)
+	var logs bytes.Buffer
+	done := make(chan struct{})
+	var code int
+	go func() {
+		defer close(done)
+		code = Run(workerCtx, []string{"worker", "--workers", "1"}, io.Discard, &logs)
+	}()
+	defer func() {
+		stop()
+		<-done
+		if code != 0 {
+			t.Errorf("worker exit=%d: %s", code, logs.String())
+		}
+	}()
+	path := filepath.Join(t.TempDir(), "sample.txt")
+	if err := os.WriteFile(path, []byte("demo"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--user-id", "alice", "load", path}, &stdout, &stderr); code != 0 {
+		t.Fatalf("load: %s", stderr.String())
+	}
+	var meetingID int64
+	if _, err := fmt.Sscanf(stdout.String(), "Meeting ID is %d", &meetingID); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var complete bool
+		err := conn.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM processing_jobs j JOIN meetings m ON m.id=j.meeting_id
+			WHERE j.status='completed' AND m.transcript=$1 AND m.summary=$2)`, demo.Transcript, demo.Summary).Scan(&complete)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if complete {
+			stdout.Reset()
+			code := run([]string{"--user-id", "alice", "status", strconv.FormatInt(meetingID, 10)}, &stdout, &stderr)
+			if code != 0 || !strings.Contains(stdout.String(), "Status: completed\n") {
+				t.Fatalf("status: exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-done:
+			t.Fatalf("worker stopped early: %s", logs.String())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func TestInvalidWorkerCount(t *testing.T) {
+	var stderr bytes.Buffer
+	if code := run([]string{"worker", "--workers", "0"}, io.Discard, &stderr); code == 0 || !strings.Contains(stderr.String(), "--workers") {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+}

@@ -1,12 +1,18 @@
-package main
+package cli
 
 import (
 	"bytes"
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func run(args []string, stdout, stderr io.Writer) int {
+	return Run(context.Background(), args, stdout, stderr)
+}
 
 func TestRunLoad(t *testing.T) {
 	t.Setenv("DATABASE_URL", "")
