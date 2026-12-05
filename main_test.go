@@ -22,7 +22,7 @@ func TestRunLoad(t *testing.T) {
 		args      []string
 		wantError string
 	}{
-		{"missing database URL", []string{"--user-id", "alice", "load", file}, "dsn in empty"},
+		{"missing database URL", []string{"--user-id", "alice", "load", file}, "DATABASE_URL is required"},
 		{"missing user", []string{"load", file}, "zero values userID"},
 		{"blank user", []string{"--user-id", " ", "load", file}, "zero values userID"},
 		{"missing command", []string{"--user-id", "alice"}, "not enought params"},
