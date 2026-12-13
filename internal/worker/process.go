@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/Meowizz/meeting-assistant/internal/repository"
@@ -26,7 +27,8 @@ type jobResults interface {
 	CompleteJob(ctx context.Context, jobID int64) error
 }
 
-func processJob(ctx context.Context, results jobResults, speech SpeechClient, llm LLMClient, job repository.ClaimedJob) error {
+func processJob(ctx context.Context, results jobResults, speech SpeechClient, llm LLMClient, job repository.ClaimedJob, logger *slog.Logger) error {
+	logger.Info("calling speech", "operation", "transcribe")
 	speechCtx, cancelSpeech := context.WithTimeout(ctx, speechTimeout)
 	transcript, err := speech.Transcribe(speechCtx, job.FileData)
 	cancelSpeech()
@@ -34,9 +36,12 @@ func processJob(ctx context.Context, results jobResults, speech SpeechClient, ll
 		return fmt.Errorf("%w: %w", errSpeech, err)
 	}
 	if err := results.SaveTranscript(ctx, job.ID, job.MeetingID, transcript); err != nil {
+		logDatabaseError(logger, "save transcript", err)
 		return err
 	}
 
+	logger.Info("job status changed", "status", "transcribed")
+	logger.Info("calling LLM", "operation", "summarize")
 	summaryCtx, cancelSummary := context.WithTimeout(ctx, summaryTimeout)
 	summary, err := llm.Summarize(summaryCtx, transcript)
 	cancelSummary()
@@ -44,7 +49,13 @@ func processJob(ctx context.Context, results jobResults, speech SpeechClient, ll
 		return fmt.Errorf("%w: %w", errSummary, err)
 	}
 	if err := results.SaveSummary(ctx, job.ID, job.MeetingID, summary); err != nil {
+		logDatabaseError(logger, "save summary", err)
 		return err
 	}
-	return results.CompleteJob(ctx, job.ID)
+	logger.Info("job status changed", "status", "summarized")
+	if err := results.CompleteJob(ctx, job.ID); err != nil {
+		logDatabaseError(logger, "complete job", err)
+		return err
+	}
+	return nil
 }

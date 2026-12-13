@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Meowizz/meeting-assistant/internal/repository"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -25,11 +26,14 @@ func Run(ctx context.Context, pool *pgxpool.Pool, speech SpeechClient, llm LLMCl
 		go func() {
 			defer group.Done()
 			for ctx.Err() == nil {
-				claimCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				claimCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 				job, ok, err := repository.ClaimNextJob(claimCtx, pool)
 				cancel()
 				if err != nil {
-					logger.Error("could not claim job", "error", err.Error())
+					if stopErr := ctx.Err(); stopErr != nil && errors.Is(err, stopErr) {
+						return
+					}
+					logDatabaseError(logger, "claim job", err)
 				} else if ok {
 					handleClaimedJob(ctx, results, speech, llm, job, logger)
 					continue
@@ -46,10 +50,10 @@ func Run(ctx context.Context, pool *pgxpool.Pool, speech SpeechClient, llm LLMCl
 	logger.Info("worker stopped")
 }
 
-func handleClaimedJob(ctx context.Context, results repository.JobResults, speech SpeechClient, llm LLMClient, job repository.ClaimedJob, logger *slog.Logger) {
+func handleClaimedJob(ctx context.Context, results jobStore, speech SpeechClient, llm LLMClient, job repository.ClaimedJob, logger *slog.Logger) {
 	logger = logger.With("meeting_id", job.MeetingID, "job_id", job.ID)
 	logger.Info("job claimed", "status", "processing")
-	err := processJob(ctx, results, speech, llm, job)
+	err := processJob(ctx, results, speech, llm, job, logger)
 	if err == nil {
 		logger.Info("job finished", "status", "completed")
 		return
@@ -68,9 +72,27 @@ func handleClaimedJob(ctx context.Context, results repository.JobResults, speech
 	case errors.Is(err, context.DeadlineExceeded):
 		message += ": timeout"
 	}
-	if err := results.FailJob(context.WithoutCancel(ctx), job.ID, message); err != nil {
-		logger.Error("could not record job failure", "cause", message, "error", err.Error())
-		return
+	if errors.Is(err, errSpeech) || errors.Is(err, errSummary) {
+		logger.Warn("provider request failed", "reason", message)
 	}
-	logger.Warn("job failed", "status", "failed", "reason", message)
+	if err := recordJobFailure(ctx, results, job.ID, message, logger); err != nil {
+		logDatabaseError(logger, "record job failure", err)
+	}
+}
+
+func logDatabaseError(logger *slog.Logger, operation string, err error) {
+	var pgErr *pgconn.PgError
+	reason := "request failed"
+	switch {
+	case errors.As(err, &pgErr):
+		logger = logger.With("sqlstate", pgErr.Code)
+		reason = "PostgreSQL error"
+	case errors.Is(err, context.Canceled):
+		reason = "canceled"
+	case errors.Is(err, context.DeadlineExceeded), pgconn.Timeout(err):
+		reason = "timeout"
+	case repository.IsTemporaryConnectionError(err):
+		reason = "connection unavailable"
+	}
+	logger.Error("database operation failed", "operation", operation, "reason", reason)
 }
