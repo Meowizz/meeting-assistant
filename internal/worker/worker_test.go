@@ -99,7 +99,8 @@ func TestProcessJobPostgres(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			id, err := repository.CreateMeeting(ctx, conn, "alice", "meeting.txt", []byte("test audio"))
+			created, err := repository.CreateMeeting(ctx, conn, "alice", "meeting.txt", []byte("test audio"))
+			id := created.MeetingID
 			if err != nil {
 				t.Fatal(err)
 			}

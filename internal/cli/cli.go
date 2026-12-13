@@ -83,12 +83,12 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	defer pgxCon.Close(context.Background())
 
-	meetingID, err := repository.CreateMeeting(ctx, pgxCon, *userID, filepath.Base(rest[1]), fileData)
+	created, err := repository.CreateMeeting(ctx, pgxCon, *userID, filepath.Base(rest[1]), fileData)
 	if err != nil {
 		fmt.Fprintf(stderr, "save meeting: %v\n", err)
 		return 1
 	}
-	fmt.Fprintln(stdout, "Meeting ID is", meetingID)
+	fmt.Fprintln(stdout, "Meeting ID is", created.MeetingID)
 	return 0
 }
 
@@ -110,7 +110,7 @@ func showStatus(ctx context.Context, userID string, id int64, out io.Writer) err
 		return err
 	}
 	defer conn.Close(context.Background())
-	if err := repository.EnsureUser(ctx, conn, userID); err != nil {
+	if _, err := repository.EnsureUser(ctx, conn, userID); err != nil {
 		return err
 	}
 	status, err := repository.GetMeetingStatus(ctx, conn, userID, id)

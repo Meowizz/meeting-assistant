@@ -35,7 +35,8 @@ func TestStatusArguments(t *testing.T) {
 func TestStatusPostgres(t *testing.T) {
 	ctx, conn, dsn := testdb.Setup(t)
 	t.Setenv("DATABASE_URL", dsn)
-	id, err := repository.CreateMeeting(ctx, conn, "alice", "demo.txt", []byte("demo"))
+	created, err := repository.CreateMeeting(ctx, conn, "alice", "demo.txt", []byte("demo"))
+	id := created.MeetingID
 	if err != nil {
 		t.Fatal(err)
 	}

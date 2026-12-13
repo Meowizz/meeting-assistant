@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -9,57 +10,24 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-func CreateMeeting(ctx context.Context, conn *pgx.Conn, userID, fileName string, fileData []byte) (int64, error) {
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("error open transaction %w", err)
-	}
-	defer tx.Rollback(context.Background())
-
-	if err := EnsureUser(ctx, tx, userID); err != nil {
-		return 0, err
-	}
-
-	addMeetingQuery := `INSERT INTO meetings (user_id, file_name, file_data) VALUES ($1, $2, $3) RETURNING id`
-
-	var meetingID int64
-
-	err = tx.QueryRow(ctx, addMeetingQuery, userID, fileName, fileData).Scan(&meetingID)
-	if err != nil {
-		return 0, fmt.Errorf("error get messageID %w:", err)
-	}
-
-	addTaskQuery := `INSERT INTO processing_jobs (meeting_id) VALUES ($1)`
-
-	_, err = tx.Exec(ctx, addTaskQuery, meetingID)
-
-	if err != nil {
-		return 0, fmt.Errorf("create task handler: %w", err)
-	}
-
-	err = tx.Commit(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("failed to commit transaction %w", err)
-	}
-
-	return meetingID, nil
-
-}
-
 type ClaimedJob struct {
 	ID        int64
 	MeetingID int64
 	FileData  []byte
 }
 
-type jobQuerier interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
+type transactionBeginner interface {
+	Begin(context.Context) (pgx.Tx, error)
 }
 
-func ClaimNextJob(ctx context.Context, conn jobQuerier) (ClaimedJob, bool, error) {
+func ClaimNextJob(ctx context.Context, db transactionBeginner) (ClaimedJob, bool, error) {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return ClaimedJob{}, false, fmt.Errorf("begin job claim: %w", err)
+	}
+	defer rollbackTx(ctx, tx)
 
-	var job ClaimedJob
-	query := `
+	const query = `
 		WITH candidate AS (
 			SELECT id
 			FROM processing_jobs
@@ -70,7 +38,7 @@ func ClaimNextJob(ctx context.Context, conn jobQuerier) (ClaimedJob, bool, error
 		),
 		claimed AS (
 			UPDATE processing_jobs AS j
-			SET status = 'processing', updated_at = now()
+			SET status = 'processing', updated_at = clock_timestamp()
 			FROM candidate AS c
 			WHERE j.id = c.id
 			RETURNING j.id, j.meeting_id
@@ -78,16 +46,24 @@ func ClaimNextJob(ctx context.Context, conn jobQuerier) (ClaimedJob, bool, error
 		SELECT c.id, c.meeting_id, m.file_data
 		FROM claimed AS c
 		JOIN meetings AS m ON m.id = c.meeting_id`
-	err := conn.QueryRow(ctx, query).Scan(&job.ID, &job.MeetingID, &job.FileData)
-
-	if err != nil && err != pgx.ErrNoRows {
-		return job, false, fmt.Errorf("error proccessing sql query %w", err)
+	var job ClaimedJob
+	err = tx.QueryRow(ctx, query).Scan(&job.ID, &job.MeetingID, &job.FileData)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ClaimedJob{}, false, nil
+	}
+	if err != nil {
+		return ClaimedJob{}, false, fmt.Errorf("claim next job: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return ClaimedJob{}, false, err
 	}
 
-	if err == pgx.ErrNoRows {
-		return job, false, nil
+	// Once the claim is accepted, shutdown must not interrupt its commit confirmation.
+	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := tx.Commit(commitCtx); err != nil {
+		return ClaimedJob{}, false, fmt.Errorf("commit job claim: %w", err)
 	}
-
 	return job, true, nil
 }
 
@@ -164,6 +140,8 @@ func (r JobResults) CompleteJob(ctx context.Context, jobID int64) error {
 	return nil
 }
 
+var ErrJobNotActive = errors.New("job is not in an active status")
+
 func (r JobResults) FailJob(ctx context.Context, jobID int64, message string) error {
 	const query = `
 		UPDATE processing_jobs
@@ -174,36 +152,9 @@ func (r JobResults) FailJob(ctx context.Context, jobID int64, message string) er
 		return fmt.Errorf("fail job: %w", err)
 	}
 	if result.RowsAffected() != 1 {
-		return fmt.Errorf("fail job: job %d is not in an active status", jobID)
+		return fmt.Errorf("fail job %d: %w", jobID, ErrJobNotActive)
 	}
 	return nil
-}
-
-func EnsureUser(ctx context.Context, db jobExecutor, userID string) error {
-	_, err := db.Exec(ctx, "INSERT INTO users (id) VALUES ($1) ON CONFLICT (id) DO NOTHING", userID)
-	if err != nil {
-		return fmt.Errorf("register user: %w", err)
-	}
-	return nil
-}
-
-type MeetingStatus struct {
-	MeetingID    int64
-	Status       string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
-	ErrorMessage *string
-}
-
-func GetMeetingStatus(ctx context.Context, conn jobQuerier, userID string, meetingID int64) (MeetingStatus, error) {
-	const query = `
-		SELECT m.id, j.status, m.created_at, j.updated_at, j.error_message
-		FROM meetings AS m JOIN processing_jobs AS j ON j.meeting_id = m.id
-		WHERE m.user_id = $1 AND m.id = $2`
-	var status MeetingStatus
-	err := conn.QueryRow(ctx, query, userID, meetingID).Scan(
-		&status.MeetingID, &status.Status, &status.CreatedAt, &status.UpdatedAt, &status.ErrorMessage)
-	return status, err
 }
 
 func NewJobResults(db jobExecutor) JobResults { return JobResults{db: db} }

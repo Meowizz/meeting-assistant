@@ -2,11 +2,53 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/Meowizz/meeting-assistant/internal/testdb"
 	"github.com/jackc/pgx/v5"
 )
+
+type cancelAfterSelect struct{ cancel context.CancelFunc }
+
+func (cancelAfterSelect) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (tr cancelAfterSelect) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if data.Err == nil && data.CommandTag.Select() && data.CommandTag.RowsAffected() == 1 {
+		tr.cancel()
+	}
+}
+
+func TestCanceledClaimRollsBackAfterReadingJob(t *testing.T) {
+	ctx, conn, dsn := testdb.Setup(t)
+	created, err := CreateMeeting(ctx, conn, "alice", "meeting.txt", []byte("demo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cfg.Tracer = cancelAfterSelect{cancel}
+	claimConn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer claimConn.Close(context.Background())
+
+	_, ok, err := ClaimNextJob(claimCtx, claimConn)
+	if ok || !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted claim: ok=%v err=%v, want cancellation", ok, err)
+	}
+	job, ok, err := ClaimNextJob(ctx, conn)
+	if err != nil || !ok || job.ID != created.JobID {
+		t.Fatalf("claim after rollback: job=%d ok=%v err=%v, want %d", job.ID, ok, err, created.JobID)
+	}
+}
 
 func TestClaimNextJobPostgres(t *testing.T) {
 	ctx, conn, dsn := testdb.Setup(t)
@@ -18,7 +60,8 @@ func TestClaimNextJobPostgres(t *testing.T) {
 
 	files := make(map[int64]string)
 	for _, data := range []string{"first meeting", "second meeting"} {
-		id, err := CreateMeeting(ctx, conn, "alice", "meeting.txt", []byte(data))
+		idCreated, err := CreateMeeting(ctx, conn, "alice", "meeting.txt", []byte(data))
+		id := idCreated.MeetingID
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -56,14 +99,56 @@ func TestClaimNextJobPostgres(t *testing.T) {
 	}
 }
 
-func TestJobTransitionsPostgres(t *testing.T) {
-	ctx, conn, _ := testdb.Setup(t)
-	results := NewJobResults(conn)
-	firstID, err := CreateMeeting(ctx, conn, "alice", "first.txt", []byte("first"))
+type testBeginFunc func(context.Context) (pgx.Tx, error)
+
+func (begin testBeginFunc) Begin(ctx context.Context) (pgx.Tx, error) {
+	return begin(ctx)
+}
+
+func TestClaimTimestampAfterConcurrentLoad(t *testing.T) {
+	ctx, conn, dsn := testdb.Setup(t)
+	loader, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondID, err := CreateMeeting(ctx, conn, "alice", "second.txt", []byte("second"))
+	defer loader.Close(context.Background())
+
+	// Commit a load after the claim transaction starts and before it reads the queue.
+	db := testBeginFunc(func(ctx context.Context) (pgx.Tx, error) {
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := CreateMeeting(ctx, loader, "alice", "meeting.txt", []byte("demo")); err != nil {
+			_ = tx.Rollback(ctx)
+			return nil, err
+		}
+		return tx, nil
+	})
+	job, ok, err := ClaimNextJob(ctx, db)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	status, err := GetMeetingStatus(ctx, loader, "alice", job.MeetingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Status != "processing" || status.UpdatedAt.Before(status.CreatedAt) {
+		t.Fatalf("status=%s created=%s updated=%s, want processing with updated >= created",
+			status.Status, status.CreatedAt, status.UpdatedAt)
+	}
+}
+
+func TestJobTransitionsPostgres(t *testing.T) {
+	ctx, conn, _ := testdb.Setup(t)
+	results := NewJobResults(conn)
+	firstIDCreated, err := CreateMeeting(ctx, conn, "alice", "first.txt", []byte("first"))
+	firstID := firstIDCreated.MeetingID
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondIDCreated, err := CreateMeeting(ctx, conn, "alice", "second.txt", []byte("second"))
+	secondID := secondIDCreated.MeetingID
 	if err != nil {
 		t.Fatal(err)
 	}
