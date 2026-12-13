@@ -78,3 +78,13 @@ func GetMeetingStatus(ctx context.Context, conn jobQuerier, userID string, meeti
 		&status.MeetingID, &status.Status, &status.CreatedAt, &status.UpdatedAt, &status.ErrorMessage)
 	return status, err
 }
+
+func GetMeetingTranscript(ctx context.Context, conn jobQuerier, userID string, meetingID int64) (*string, error) {
+	const query = `
+		SELECT transcript
+		FROM meetings
+		WHERE user_id = $1 AND id = $2`
+	var transcript *string
+	err := conn.QueryRow(ctx, query, userID, meetingID).Scan(&transcript)
+	return transcript, err
+}

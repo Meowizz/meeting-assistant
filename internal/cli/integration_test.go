@@ -26,11 +26,17 @@ func TestLoadPostgres(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	for range 2 {
+	for i := range 2 {
 		stdout.Reset()
 		stderr.Reset()
 		if code := run([]string{"--user-id", "alice", "load", path}, &stdout, &stderr); code != 0 {
 			t.Fatalf("load failed with code %d: %s", code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "file uploaded") ||
+			!strings.Contains(stderr.String(), "job_id=") ||
+			!strings.Contains(stderr.String(), "status=created") ||
+			strings.Contains(stderr.String(), "user registered") != (i == 0) {
+			t.Fatalf("unexpected upload logs: %s", stderr.String())
 		}
 		fields := strings.Fields(stdout.String())
 		if len(fields) == 0 {
@@ -72,6 +78,37 @@ func TestLoadPostgres(t *testing.T) {
 	}
 	if users != 1 || meetings != 2 || jobs != 2 {
 		t.Fatalf("after rollback: users=%d meetings=%d jobs=%d, want 1/2/2", users, meetings, jobs)
+	}
+}
+
+func TestLoadOutputFailureAfterCommit(t *testing.T) {
+	ctx, conn, dsn := testdb.Setup(t)
+	t.Setenv("DATABASE_URL", dsn)
+	path := filepath.Join(t.TempDir(), "sample.txt")
+	if err := os.WriteFile(path, []byte("demo"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	readOnly, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readOnly.Close()
+
+	var stderr bytes.Buffer
+	if code := Run(ctx, []string{"--user-id", "alice", "load", path}, readOnly, &stderr); code != 1 {
+		t.Fatalf("exit=%d, want 1", code)
+	}
+	var id int64
+	var jobs int
+	err = conn.QueryRow(ctx, `SELECT (SELECT id FROM meetings WHERE user_id='alice'), count(*)
+		FROM processing_jobs j JOIN meetings m ON m.id=j.meeting_id
+		WHERE m.user_id='alice' AND j.status='created'`).Scan(&id, &jobs)
+	if err != nil || jobs != 1 {
+		t.Fatalf("queued jobs=%d, err=%v", jobs, err)
+	}
+	want := fmt.Sprintf("meeting %d already created and queued; could not write ID to stdout\n", id)
+	if !strings.HasSuffix(stderr.String(), want) {
+		t.Fatalf("stderr=%q, want final diagnostic %q", stderr.String(), want)
 	}
 }
 

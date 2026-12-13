@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,8 +36,8 @@ func TestStatusArguments(t *testing.T) {
 func TestStatusPostgres(t *testing.T) {
 	ctx, conn, dsn := testdb.Setup(t)
 	t.Setenv("DATABASE_URL", dsn)
-	created, err := repository.CreateMeeting(ctx, conn, "alice", "demo.txt", []byte("demo"))
-	id := created.MeetingID
+	idCreated, err := repository.CreateMeeting(ctx, conn, "alice", "demo.txt", []byte("demo"))
+	id := idCreated.MeetingID
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,8 +71,69 @@ func TestStatusPostgres(t *testing.T) {
 	for _, requested := range []int64{id, id + 1} {
 		var out, diag bytes.Buffer
 		code := run([]string{"--user-id", "bob", "status", strconv.FormatInt(requested, 10)}, &out, &diag)
-		if code == 0 || out.Len() != 0 || diag.String() != "meeting not found\n" {
+		if code == 0 || out.Len() != 0 || !strings.HasSuffix(diag.String(), "meeting not found\n") {
 			t.Fatalf("unauthorized or missing: exit=%d stdout=%q stderr=%q", code, out.String(), diag.String())
 		}
 	}
+}
+
+func TestGetArguments(t *testing.T) {
+	t.Setenv("DATABASE_URL", "")
+	for _, tt := range []struct {
+		args       []string
+		diagnostic string
+	}{
+		{[]string{"get"}, "usage: get <meeting-id>\n"},
+		{[]string{"get", "1", "extra"}, "usage: get <meeting-id>\n"},
+		{[]string{"get", "0"}, "meeting ID must be a positive integer\n"},
+		{[]string{"get", "abc"}, "meeting ID must be a positive integer\n"},
+	} {
+		var out, diag bytes.Buffer
+		code := run(append([]string{"--user-id", "alice"}, tt.args...), &out, &diag)
+		if code == 0 || out.Len() != 0 || diag.String() != tt.diagnostic {
+			t.Errorf("%v: exit=%d stdout=%q stderr=%q", tt.args, code, out.String(), diag.String())
+		}
+	}
+}
+
+func TestGetPostgres(t *testing.T) {
+	ctx, conn, dsn := testdb.Setup(t)
+	t.Setenv("DATABASE_URL", dsn)
+	idCreated, err := repository.CreateMeeting(ctx, conn, "alice", "demo.txt", []byte("demo"))
+	id := idCreated.MeetingID
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(user string, id int64, wantCode int, wantOutput, wantDiagnostic string) {
+		t.Helper()
+		var out, diag bytes.Buffer
+		code := run([]string{"--user-id", user, "get", strconv.FormatInt(id, 10)}, &out, &diag)
+		gotDiagnostic := diag.String()
+		if user == "bob" {
+			_, gotDiagnostic, _ = strings.Cut(gotDiagnostic, "\n")
+		}
+		if code != wantCode || out.String() != wantOutput || gotDiagnostic != wantDiagnostic {
+			t.Fatalf("get %d as %s: exit=%d stdout=%q stderr=%q; want %d %q %q",
+				id, user, code, out.String(), diag.String(), wantCode, wantOutput, wantDiagnostic)
+		}
+	}
+
+	check("alice", id, 1, "", "transcript is not available\n")
+	job, ok, err := repository.ClaimNextJob(ctx, conn)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	results := repository.NewJobResults(conn)
+	text := "Первая строка\nВторая строка\n"
+	if err := results.SaveTranscript(ctx, job.ID, id, text); err != nil {
+		t.Fatal(err)
+	}
+	check("alice", id, 0, text, "")
+	check("bob", id, 1, "", "meeting not found\n")
+	check("alice", id+1, 1, "", "meeting not found\n")
+
+	if err := results.FailJob(ctx, job.ID, "summarization failed"); err != nil {
+		t.Fatal(err)
+	}
+	check("alice", id, 0, text, "")
 }

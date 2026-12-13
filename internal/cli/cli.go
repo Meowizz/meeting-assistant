@@ -8,14 +8,11 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/Meowizz/meeting-assistant/internal/config"
-	"github.com/Meowizz/meeting-assistant/internal/repository"
-	"github.com/jackc/pgx/v5"
 )
 
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -32,7 +29,17 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
 	cfg := config.FromEnv(os.Getenv)
 	rest := flagSet.Args()
-	if len(rest) > 0 && rest[0] == "worker" {
+	commands := []string{"load", "status", "get", "worker"}
+	if len(rest) == 0 {
+		fmt.Fprintln(stderr, "missing command. Available commands:", strings.Join(commands, ", "))
+		return 1
+	}
+	command := rest[0]
+	if !slices.Contains(commands, command) {
+		fmt.Fprintln(stderr, "unknown command. Available commands:", strings.Join(commands, ", "))
+		return 1
+	}
+	if command == "worker" {
 		if err := workerCommand(ctx, cfg, rest[1:], stderr); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
@@ -47,78 +54,20 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	if len(rest) > 0 && rest[0] == "status" {
-		if len(rest) != 2 {
-			fmt.Fprintln(stderr, "usage: status <meeting-id>")
-			return 1
+	var err error
+	switch command {
+	case "get", "status":
+		err = readMeeting(ctx, cfg.DatabaseURL, *userID, command, rest[1:], stdout, logger)
+	case "load":
+		if len(rest) != 2 || rest[1] == "" {
+			err = errors.New("usage: load <path>")
+			break
 		}
-		id, err := strconv.ParseInt(rest[1], 10, 64)
-		if err != nil || id <= 0 {
-			fmt.Fprintln(stderr, "meeting ID must be a positive integer")
-			return 1
-		}
-		if err := showStatus(ctx, cfg.DatabaseURL, *userID, id, stdout, logger); err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
-		return 0
+		err = loadMeeting(ctx, cfg.DatabaseURL, *userID, rest[1], stdout, logger)
 	}
-
-	if len(rest) != 2 {
-		fmt.Fprintln(stderr, "not enought params")
-		return 1
-	}
-
-	if rest[0] != "load" {
-		fmt.Fprintln(stderr, "error in parametrs")
-		return 1
-	}
-
-	fileData, err := os.ReadFile(rest[1])
-	if err != nil {
-		fmt.Fprintln(stderr, "error read file")
-		return 1
-	}
-
-	pgxCon, err := openDatabase(ctx, cfg.DatabaseURL, logger)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	defer pgxCon.Close(context.Background())
-
-	created, err := repository.CreateMeeting(ctx, pgxCon, *userID, filepath.Base(rest[1]), fileData)
-	if err != nil {
-		fmt.Fprintf(stderr, "save meeting: %v\n", err)
-		return 1
-	}
-	fmt.Fprintln(stdout, "Meeting ID is", created.MeetingID)
 	return 0
-}
-
-func showStatus(ctx context.Context, dsn, userID string, id int64, out io.Writer, logger *slog.Logger) error {
-	conn, err := openDatabase(ctx, dsn, logger)
-	if err != nil {
-		return err
-	}
-	defer conn.Close(context.Background())
-	if _, err := repository.EnsureUser(ctx, conn, userID); err != nil {
-		return err
-	}
-	status, err := repository.GetMeetingStatus(ctx, conn, userID, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return errors.New("meeting not found")
-	}
-	if err != nil {
-		return fmt.Errorf("read meeting status: %w", err)
-	}
-	if _, err := fmt.Fprintf(out, "Meeting ID: %d\nStatus: %s\nCreated: %s\nUpdated: %s\n",
-		status.MeetingID, status.Status, status.CreatedAt.UTC().Format(time.RFC3339Nano),
-		status.UpdatedAt.UTC().Format(time.RFC3339Nano)); err != nil {
-		return err
-	}
-	if status.ErrorMessage != nil {
-		_, err = fmt.Fprintln(out, "Error:", *status.ErrorMessage)
-	}
-	return err
 }

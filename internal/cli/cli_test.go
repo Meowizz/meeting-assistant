@@ -3,11 +3,15 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Meowizz/meeting-assistant/internal/config"
 )
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -31,12 +35,14 @@ func TestRunLoad(t *testing.T) {
 		{"missing database URL", []string{"--user-id", "alice", "load", file}, "DATABASE_URL is required"},
 		{"missing user", []string{"load", file}, "zero values userID"},
 		{"blank user", []string{"--user-id", " ", "load", file}, "zero values userID"},
-		{"missing command", []string{"--user-id", "alice"}, "not enought params"},
-		{"unknown command", []string{"--user-id", "alice", "unknown", file}, "error in parametrs"},
-		{"missing path", []string{"--user-id", "alice", "load"}, "not enought params"},
-		{"extra argument", []string{"--user-id", "alice", "load", file, "extra"}, "not enought params"},
-		{"missing file", []string{"--user-id", "alice", "load", missing}, "error read file"},
-		{"directory", []string{"--user-id", "alice", "load", dir}, "error read file"},
+		{"missing command", []string{"--user-id", "alice"}, "missing command. Available commands: load, status, get, worker"},
+		{"unknown command", []string{"--user-id", "alice", "unknown", file}, "unknown command. Available commands: load, status, get, worker"},
+		{"unknown command without arguments", []string{"unknown"}, "unknown command. Available commands:"},
+		{"empty path", []string{"--user-id", "alice", "load", ""}, "usage: load <path>"},
+		{"missing path", []string{"--user-id", "alice", "load"}, "usage: load <path>"},
+		{"extra argument", []string{"--user-id", "alice", "load", file, "extra"}, "usage: load <path>"},
+		{"missing file", []string{"--user-id", "alice", "load", missing}, "meeting file not found"},
+		{"directory", []string{"--user-id", "alice", "load", dir}, "meeting file must be a regular file"},
 	}
 
 	for _, tt := range tests {
@@ -50,5 +56,52 @@ func TestRunLoad(t *testing.T) {
 				t.Errorf("stderr = %q, want %q", stderr.String(), tt.wantError)
 			}
 		})
+	}
+}
+
+func TestClientConfiguration(t *testing.T) {
+	for _, value := range []string{"", "mock"} {
+		t.Setenv("SPEECH_PROVIDER", value)
+		t.Setenv("LLM_PROVIDER", value)
+		cfg := config.FromEnv(os.Getenv)
+		speech, err := configuredSpeech(cfg.SpeechProvider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		transcript, err := speech.Transcribe(context.Background(), []byte("demo"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		llm, err := configuredLLM(cfg.LLMProvider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer, err := llm.Answer(context.Background(), "Кто готовит отчёт?", transcript)
+		if err != nil || answer != "Отчёт готовит Анна." {
+			t.Fatalf("answer=%q err=%v", answer, err)
+		}
+	}
+
+	t.Setenv("SPEECH_PROVIDER", "unknown")
+	t.Setenv("LLM_PROVIDER", "unknown")
+	for _, tc := range []struct {
+		args    []string
+		setting string
+	}{
+		{[]string{"worker"}, "SPEECH_PROVIDER"},
+	} {
+		var diag bytes.Buffer
+		if code := run(tc.args, io.Discard, &diag); code != 1 || !strings.Contains(diag.String(), tc.setting) {
+			t.Fatalf("%v: exit=%d stderr=%q", tc.args, code, diag.String())
+		}
+	}
+}
+
+func TestDatabaseErrorDoesNotExposeRawDetails(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	err := reportDatabaseError(logger, "connect", errors.New("password=private"))
+	if strings.Contains(err.Error()+logs.String(), "private") || !strings.Contains(logs.String(), "operation=connect") {
+		t.Fatalf("err=%v logs=%q", err, logs.String())
 	}
 }
