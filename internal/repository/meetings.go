@@ -88,3 +88,11 @@ func GetMeetingTranscript(ctx context.Context, conn jobQuerier, userID string, m
 	err := conn.QueryRow(ctx, query, userID, meetingID).Scan(&transcript)
 	return transcript, err
 }
+
+func GetMeetingMaterials(ctx context.Context, conn *pgx.Conn, userID string, meetingID int64) (transcript, summary *string, err error) {
+	err = conn.QueryRow(ctx, `
+		SELECT transcript, summary
+		FROM meetings
+		WHERE user_id = $1 AND id = $2`, userID, meetingID).Scan(&transcript, &summary)
+	return transcript, summary, err
+}

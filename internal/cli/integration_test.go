@@ -167,6 +167,9 @@ func TestWorkerCommandProcessesLoad(t *testing.T) {
 				{[]string{"--user-id", "alice", "find", "ГОТОВИТ ОТЧЁТ"}, 0, demo.Summary},
 				{[]string{"--user-id", "bob", "find", "готовит отчёт"}, 0, "No matching meetings"},
 				{[]string{"--user-id", "alice", "find", "%_!"}, 0, "No matching meetings"},
+				{[]string{"--user-id", "alice", "chat", "--meeting", id, "Кто готовит отчёт?"}, 0, "Отчёт готовит Анна."},
+				{[]string{"--user-id", "alice", "chat", "--meeting", id, "-private-question"}, 0, "нет подготовленного ответа"},
+				{[]string{"--user-id", "bob", "chat", "--meeting", id, "Кто готовит отчёт?"}, 1, "meeting not found"},
 			} {
 				stdout.Reset()
 				stderr.Reset()
@@ -200,13 +203,17 @@ func TestInvalidWorkerCount(t *testing.T) {
 	}
 }
 
-func TestFindArguments(t *testing.T) {
+func TestFindAndChatArguments(t *testing.T) {
 	t.Setenv("DATABASE_URL", "")
 	for _, tt := range []struct {
 		args  []string
 		usage string
 	}{
 		{[]string{"find", " "}, "usage: find"},
+		{[]string{"chat", "--meeting", "-private-question"}, "usage: chat"},
+		{[]string{"chat", "--meeting", "-private-question", "question"}, "usage: chat"},
+		{[]string{"chat", "--meeting", "0", "вопрос"}, "usage: chat"},
+		{[]string{"chat", "--meeting", "1", " "}, "usage: chat"},
 	} {
 		var out, diag bytes.Buffer
 		code := run(append([]string{"--user-id", "alice"}, tt.args...), &out, &diag)

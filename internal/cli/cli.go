@@ -29,7 +29,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
 	cfg := config.FromEnv(os.Getenv)
 	rest := flagSet.Args()
-	commands := []string{"load", "list", "status", "get", "find", "worker"}
+	commands := []string{"load", "list", "status", "get", "find", "chat", "worker"}
 	if len(rest) == 0 {
 		fmt.Fprintln(stderr, "missing command. Available commands:", strings.Join(commands, ", "))
 		return 1
@@ -56,6 +56,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	defer cancel()
 	var err error
 	switch command {
+	case "chat":
+		err = chatCommand(ctx, cfg, *userID, rest[1:], stdout, logger)
 	case "list":
 		if len(rest) != 1 {
 			err = errors.New("usage: list")

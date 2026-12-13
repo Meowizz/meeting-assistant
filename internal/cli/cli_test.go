@@ -35,8 +35,8 @@ func TestRunLoad(t *testing.T) {
 		{"missing database URL", []string{"--user-id", "alice", "load", file}, "DATABASE_URL is required"},
 		{"missing user", []string{"load", file}, "zero values userID"},
 		{"blank user", []string{"--user-id", " ", "load", file}, "zero values userID"},
-		{"missing command", []string{"--user-id", "alice"}, "missing command. Available commands: load, list, status, get, find, worker"},
-		{"unknown command", []string{"--user-id", "alice", "unknown", file}, "unknown command. Available commands: load, list, status, get, find, worker"},
+		{"missing command", []string{"--user-id", "alice"}, "missing command. Available commands: load, list, status, get, find, chat, worker"},
+		{"unknown command", []string{"--user-id", "alice", "unknown", file}, "unknown command. Available commands: load, list, status, get, find, chat, worker"},
 		{"unknown command without arguments", []string{"unknown"}, "unknown command. Available commands:"},
 		{"empty path", []string{"--user-id", "alice", "load", ""}, "usage: load <path>"},
 		{"missing path", []string{"--user-id", "alice", "load"}, "usage: load <path>"},
@@ -89,6 +89,7 @@ func TestClientConfiguration(t *testing.T) {
 		setting string
 	}{
 		{[]string{"worker"}, "SPEECH_PROVIDER"},
+		{[]string{"--user-id", "alice", "chat", "--meeting", "1", "question"}, "LLM_PROVIDER"},
 	} {
 		var diag bytes.Buffer
 		if code := run(tc.args, io.Discard, &diag); code != 1 || !strings.Contains(diag.String(), tc.setting) {
@@ -103,5 +104,20 @@ func TestDatabaseErrorDoesNotExposeRawDetails(t *testing.T) {
 	err := reportDatabaseError(logger, "connect", errors.New("password=private"))
 	if strings.Contains(err.Error()+logs.String(), "private") || !strings.Contains(logs.String(), "operation=connect") {
 		t.Fatalf("err=%v logs=%q", err, logs.String())
+	}
+}
+
+func TestChatSkipsLLMForForeignMeeting(t *testing.T) {
+	denied := errors.New("meeting not found")
+	load := func(_ context.Context, user string, id int64) (*string, *string, error) {
+		if user != "bob" || id != 7 {
+			t.Fatalf("materials requested for %q, %d", user, id)
+		}
+		return nil, nil, denied
+	}
+	// No LLM is available on this path. A call would fail the test.
+	answer, err := answerMeetingQuestion(context.Background(), 7, "bob", "question", load, nil, slog.Default())
+	if !errors.Is(err, denied) || answer != "" {
+		t.Fatalf("answer=%q err=%v", answer, err)
 	}
 }
