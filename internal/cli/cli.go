@@ -6,12 +6,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Meowizz/meeting-assistant/internal/config"
 	"github.com/Meowizz/meeting-assistant/internal/repository"
 	"github.com/jackc/pgx/v5"
 )
@@ -27,9 +29,11 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	logger := slog.New(slog.NewTextHandler(stderr, nil))
+	cfg := config.FromEnv(os.Getenv)
 	rest := flagSet.Args()
 	if len(rest) > 0 && rest[0] == "worker" {
-		if err := workerCommand(ctx, rest[1:], stderr); err != nil {
+		if err := workerCommand(ctx, cfg, rest[1:], stderr); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
@@ -53,7 +57,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "meeting ID must be a positive integer")
 			return 1
 		}
-		if err := showStatus(ctx, *userID, id, stdout); err != nil {
+		if err := showStatus(ctx, cfg.DatabaseURL, *userID, id, stdout, logger); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
@@ -76,7 +80,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	pgxCon, err := openDatabase(ctx)
+	pgxCon, err := openDatabase(ctx, cfg.DatabaseURL, logger)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -92,20 +96,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func openDatabase(ctx context.Context) (*pgx.Conn, error) {
-	dsn := os.Getenv("DATABASE_URL")
-	if strings.TrimSpace(dsn) == "" {
-		return nil, errors.New("DATABASE_URL is required")
-	}
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		return nil, errors.New("could not connect to PostgreSQL")
-	}
-	return conn, nil
-}
-
-func showStatus(ctx context.Context, userID string, id int64, out io.Writer) error {
-	conn, err := openDatabase(ctx)
+func showStatus(ctx context.Context, dsn, userID string, id int64, out io.Writer, logger *slog.Logger) error {
+	conn, err := openDatabase(ctx, dsn, logger)
 	if err != nil {
 		return err
 	}

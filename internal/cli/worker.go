@@ -6,16 +6,15 @@ import (
 	"flag"
 	"io"
 	"log/slog"
-	"os"
-	"strings"
 	"time"
 
-	"github.com/Meowizz/meeting-assistant/internal/demo"
+	"github.com/Meowizz/meeting-assistant/internal/config"
+	"github.com/Meowizz/meeting-assistant/internal/repository"
 	"github.com/Meowizz/meeting-assistant/internal/worker"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func workerCommand(ctx context.Context, args []string, stderr io.Writer) error {
+func workerCommand(ctx context.Context, cfg config.Config, args []string, stderr io.Writer) error {
 	flags := flag.NewFlagSet("worker", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	workers := flags.Int("workers", 2, "maximum simultaneous jobs")
@@ -25,23 +24,54 @@ func workerCommand(ctx context.Context, args []string, stderr io.Writer) error {
 	if flags.NArg() != 0 || *workers < 1 || *workers > 64 {
 		return errors.New("usage: worker [--workers 1..64]")
 	}
-	dsn := os.Getenv("DATABASE_URL")
-	if strings.TrimSpace(dsn) == "" {
+	speech, err := configuredSpeech(cfg.SpeechProvider)
+	if err != nil {
+		return err
+	}
+	llm, err := configuredLLM(cfg.LLMProvider)
+	if err != nil {
+		return err
+	}
+	logger := slog.New(slog.NewTextHandler(stderr, nil))
+	if cfg.DatabaseURL == "" {
 		return errors.New("DATABASE_URL is required")
 	}
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return errors.New("invalid database configuration")
 	}
 	defer pool.Close()
-	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
-	err = pool.Ping(startup)
-	cancel()
-	if err != nil {
-		return errors.New("worker could not connect to PostgreSQL")
+	if err := waitForDatabase(ctx, pool.Ping, 500*time.Millisecond, logger); err != nil {
+		return reportDatabaseError(logger, "connect worker to PostgreSQL", err)
 	}
 
-	logger := slog.New(slog.NewTextHandler(stderr, nil))
-	worker.Run(ctx, pool, demo.Speech{}, demo.LLM{}, *workers, 500*time.Millisecond, logger)
+	worker.Run(ctx, pool, speech, llm, *workers, 500*time.Millisecond, logger)
 	return nil
+}
+
+func waitForDatabase(ctx context.Context, ping func(context.Context) error, retryDelay time.Duration, logger *slog.Logger) error {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		pingCtx, cancelPing := context.WithTimeout(ctx, 5*time.Second)
+		err := ping(pingCtx)
+		cancelPing()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err == nil || attempt == 3 || !repository.IsTemporaryConnectionError(err) {
+			return err
+		}
+
+		logger.Warn("retrying PostgreSQL startup check", "attempt", attempt+1, "reason", failureKind(err))
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(retryDelay):
+		}
+	}
 }
