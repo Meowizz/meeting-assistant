@@ -156,6 +156,31 @@ func TestWorkerCommandProcessesLoad(t *testing.T) {
 			if code != 0 || !strings.Contains(stdout.String(), "Status: completed\n") {
 				t.Fatalf("status: exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 			}
+			id := strconv.FormatInt(meetingID, 10)
+			for _, check := range []struct {
+				args []string
+				code int
+				want string
+			}{
+				{[]string{"--user-id", "alice", "list"}, 0, demo.Summary},
+				{[]string{"--user-id", "alice", "get", id}, 0, demo.Transcript},
+				{[]string{"--user-id", "alice", "find", "ГОТОВИТ ОТЧЁТ"}, 0, demo.Summary},
+				{[]string{"--user-id", "bob", "find", "готовит отчёт"}, 0, "No matching meetings"},
+				{[]string{"--user-id", "alice", "find", "%_!"}, 0, "No matching meetings"},
+			} {
+				stdout.Reset()
+				stderr.Reset()
+				code := run(check.args, &stdout, &stderr)
+				output := stdout.String()
+				if check.code != 0 {
+					output = stderr.String()
+				}
+				if strings.Contains(stderr.String(), "private-question") || code != check.code || !strings.Contains(output, check.want) ||
+					(check.code != 0 && stdout.Len() != 0) || (check.code == 0 && strings.Contains(stderr.String(), "level=ERROR")) {
+					t.Fatalf("%v: exit=%d stdout=%q stderr=%q; want exit=%d and %q",
+						check.args, code, stdout.String(), stderr.String(), check.code, check.want)
+				}
+			}
 			return
 		}
 		select {
@@ -172,5 +197,21 @@ func TestInvalidWorkerCount(t *testing.T) {
 	var stderr bytes.Buffer
 	if code := run([]string{"worker", "--workers", "0"}, io.Discard, &stderr); code == 0 || !strings.Contains(stderr.String(), "--workers") {
 		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+}
+
+func TestFindArguments(t *testing.T) {
+	t.Setenv("DATABASE_URL", "")
+	for _, tt := range []struct {
+		args  []string
+		usage string
+	}{
+		{[]string{"find", " "}, "usage: find"},
+	} {
+		var out, diag bytes.Buffer
+		code := run(append([]string{"--user-id", "alice"}, tt.args...), &out, &diag)
+		if code == 0 || out.Len() != 0 || strings.Contains(diag.String(), "private-question") || !strings.Contains(diag.String(), tt.usage) {
+			t.Errorf("%v: exit=%d stdout=%q stderr=%q", tt.args, code, out.String(), diag.String())
+		}
 	}
 }

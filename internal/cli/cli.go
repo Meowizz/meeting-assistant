@@ -29,7 +29,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
 	cfg := config.FromEnv(os.Getenv)
 	rest := flagSet.Args()
-	commands := []string{"load", "status", "get", "worker"}
+	commands := []string{"load", "list", "status", "get", "find", "worker"}
 	if len(rest) == 0 {
 		fmt.Fprintln(stderr, "missing command. Available commands:", strings.Join(commands, ", "))
 		return 1
@@ -56,6 +56,18 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	defer cancel()
 	var err error
 	switch command {
+	case "list":
+		if len(rest) != 1 {
+			err = errors.New("usage: list")
+			break
+		}
+		err = printMeetingPages(ctx, cfg.DatabaseURL, *userID, "", stdout, logger)
+	case "find":
+		if len(rest) != 2 || strings.TrimSpace(rest[1]) == "" {
+			err = errors.New("usage: find <phrase>")
+			break
+		}
+		err = printMeetingPages(ctx, cfg.DatabaseURL, *userID, strings.TrimSpace(rest[1]), stdout, logger)
 	case "get", "status":
 		err = readMeeting(ctx, cfg.DatabaseURL, *userID, command, rest[1:], stdout, logger)
 	case "load":
