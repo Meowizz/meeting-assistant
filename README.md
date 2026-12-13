@@ -2,52 +2,97 @@
 
 Go CLI для обработки записей встреч. Команда `load` ставит файл в очередь PostgreSQL, `worker` сохраняет транскрипцию и выжимку, а `status` показывает состояние встречи её владельцу. Для локальной демонстрации speech- и LLM-клиенты возвращают подготовленные результаты.
 
-## Запуск с чистой БД
+## Демонстрация через Docker Compose
 
-Выполняй команды из корня проекта. Понадобятся Go 1.27.1 и Docker. На macOS с Colima сначала выполни `colima start`. Пример создаёт отдельный локальный PostgreSQL 17 для ревью на порту 55433.
-
-```bash
-docker run -d --name meeting-review-db -p 127.0.0.1:55433:5432 \
-  -e POSTGRES_USER=meeting -e POSTGRES_PASSWORD=meeting -e POSTGRES_DB=meeting_review postgres:17
-until docker exec meeting-review-db pg_isready -h 127.0.0.1 -U meeting -d meeting_review; do sleep 1; done
-docker exec -i meeting-review-db psql -v ON_ERROR_STOP=1 -U meeting -d meeting_review < migrations/000001_init.up.sql
-export DATABASE_URL='postgres://meeting:meeting@127.0.0.1:55433/meeting_review?sslmode=disable'
-```
-
-В первом терминале загрузи файл и проверь начальный статус. Ниже `1` — ID первой встречи в чистой базе. При повторном запуске подставь число из вывода `load`.
+Из корня репозитория запусти Docker с плагином Compose. Для Colima на macOS сначала выполни `colima start`. Образ собирает CLI с Go 1.27.1. Compose поднимает PostgreSQL 17, применяет начальную миграцию при первом запуске с пустым томом и запускает воркер, когда БД готова.
 
 ```bash
-printf 'Тестовая встреча\n' > /tmp/meeting-assistant-review.txt
-go run ./cmd/meeting-assistant --user-id alice load /tmp/meeting-assistant-review.txt
-go run ./cmd/meeting-assistant --user-id alice status 1
+docker compose up --build -d --wait
+docker compose ps
 ```
 
-Во втором терминале запусти воркер:
+Команды ниже рассчитаны на Bash или Zsh в одном терминале. Функция `ma` запускает отдельный процесс CLI внутри контейнера воркера. Два тестовых файла из каталога `examples/` уже включены в образ.
 
 ```bash
-export DATABASE_URL='postgres://meeting:meeting@127.0.0.1:55433/meeting_review?sslmode=disable'
-go run ./cmd/meeting-assistant worker --workers 2
+ma() { docker compose exec -T worker /meeting-assistant "$@"; }
+
+loaded=$(ma --user-id alice load /examples/meeting.txt) && id=${loaded##* }
+ma --user-id alice status "$id"
 ```
 
-Когда в логе появится `status=completed`, повтори в первом терминале:
+`load` ставит встречу в очередь и печатает её ID. Если обработка ещё идёт, повтори `status` до появления `completed`. Статус включает ID и обе даты в UTC. После завершения посмотри список с выжимкой, прочитай транскрипцию и задай вопрос по встрече.
 
 ```bash
-go run ./cmd/meeting-assistant --user-id alice status 1
-go run ./cmd/meeting-assistant --user-id bob status 1
+ma --user-id alice list
+ma --user-id alice get "$id"
+ma --user-id alice find "готовит отчёт"
+ma --user-id alice chat --meeting "$id" "Кто готовит отчёт?"
 ```
 
-Alice увидит ID, статус и обе даты в UTC. Для `failed` выводится причина сбоя. Bob получит `meeting not found` и ненулевой код выхода. Идентификатор пользователя задаётся локальным аргументом CLI.
+Ответ демонстрационного LLM — «Отчёт готовит Анна.». Для остальных вопросов клиент сообщает, что подготовленного ответа нет. Поиск работает без учёта регистра по транскрипциям текущего пользователя. Попробуй запросить ту же встречу от имени Bob. Команда вернёт `meeting not found` и код выхода 1.
 
-По умолчанию работают два обработчика, допустимы значения от 1 до 64. Воркер ждёт 500 мс при пустой очереди. Нажми Ctrl+C во втором терминале, чтобы остановить опрос и дождаться записи результата отмены для активных задач. Локальную БД можно остановить командой `docker stop meeting-review-db` и позже запустить через `docker start meeting-review-db`.
+```bash
+ma --user-id bob get "$id"
+```
+
+### Сбой при подготовке выжимки
+
+Файл `examples/summary-error.txt` содержит маркер `demo:summary-error`. Для этого сценария mock-speech возвращает вторую подготовленную транскрипцию, а mock-LLM умеет делать выжимку только для первой. Так можно повторить сбой одной встречи, пока воркер продолжает обрабатывать обычные задачи.
+
+```bash
+loaded=$(ma --user-id alice load /examples/summary-error.txt) && failed_id=${loaded##* }
+ma --user-id alice status "$failed_id"
+```
+
+Повторяй `status`, пока не появятся `Status: failed` и `Error: summarization failed`. Затем прочитай транскрипцию и проверь журнал воркера.
+
+```bash
+ma --user-id alice get "$failed_id"
+docker compose logs --no-log-prefix worker
+```
+
+Команда `get` вернёт «Обсудили перенос встречи на четверг.». Транскрипция уже была сохранена в PostgreSQL к моменту отказа LLM.
+
+Фрагмент лога проверочного запуска для встречи № 2:
+
+```text
+time=2026-12-10T12:07:58.176Z level=INFO msg="job status changed" meeting_id=2 job_id=2 status=transcribed
+time=2026-12-10T12:07:58.176Z level=INFO msg="calling LLM" meeting_id=2 job_id=2 operation=summarize
+time=2026-12-10T12:07:58.176Z level=WARN msg="provider request failed" meeting_id=2 job_id=2 reason="summarization failed"
+time=2026-12-10T12:07:58.177Z level=WARN msg="job status changed" meeting_id=2 job_id=2 status=failed reason="summarization failed"
+```
+
+Остановить демо можно командой `docker compose down`. Встречи сохраняются в именованном томе `pgdata` и доступны после следующего запуска.
+
+## Запуск CLI с хоста
+
+Для разработки установи Go 1.27.1. Можно оставить PostgreSQL и воркер в Compose, а файл загружать по пути на своём компьютере. Поддерживаются обычные файлы `.txt` в UTF-8 размером до 10 МиБ. Если порт 55433 занят, задай `MEETING_DB_PORT` до запуска Compose.
+
+```bash
+export DATABASE_URL="postgres://meeting:meeting@127.0.0.1:${MEETING_DB_PORT:-55433}/meeting_review?sslmode=disable"
+go run ./cmd/meeting-assistant --user-id alice load examples/meeting.txt
+go run ./cmd/meeting-assistant --user-id alice list
+```
+
+Чтобы запустить воркер на хосте, подними только базу (`docker compose up -d --wait db`) и выполни `go run ./cmd/meeting-assistant worker --workers 2` с тем же `DATABASE_URL`. Если уже запущен воркер Compose, его можно остановить командой `docker compose stop worker`.
+
+Для `SPEECH_PROVIDER` и `LLM_PROVIDER` по умолчанию используется `mock`. `LLM_PROVIDER` применяется и к воркеру, и к команде `chat`. Структурированные события выводятся в stderr, результаты команд — в stdout.
+
+По умолчанию работают два обработчика, допустимы значения от 1 до 64. Воркер ждёт 500 мс при пустой очереди. Нажми Ctrl+C в терминале локального воркера, чтобы остановить опрос и дождаться записи результата отмены для активных задач.
+
+При временной недоступности PostgreSQL на старте воркер делает до трёх проверок подключения с паузой 500 мс и общим дедлайном 12 секунд. Ctrl+C прерывает ожидание. Ошибки аутентификации завершают запуск сразу.
+
+При временной ошибке PostgreSQL воркер повторяет запись статуса `failed` до трёх попыток в пределах 12 секунд. При более длительной недоступности БД или аварийном завершении процесса захваченная задача может остаться в промежуточном статусе.
 
 ## Код и данные
 
 | Каталог | Назначение |
 | --- | --- |
 | `cmd/meeting-assistant` | Точка входа, сигналы процесса и код возврата |
-| `internal/cli` | Разбор аргументов, вывод, подключение к БД и создание клиентов воркера |
-| `internal/repository` | SQL, транзакции, захват задач и чтение статуса по ID владельца |
+| `internal/cli` | Маршрутизация в `cli.go`, загрузка в `load.go`, чтение в `read.go`, список и поиск в `list.go`, вопросы в `chat.go`, запуск воркера в `worker.go` |
+| `internal/repository` | Встречи и чтение по владельцу в `meetings.go`, захват и переходы задач в `jobs.go`, постраничный список и поиск в `list.go` |
 | `internal/worker` | Ограничение параллелизма, вызовы клиентов, таймауты и завершение задач |
+| `internal/config` | Настройки из окружения и значения по умолчанию |
 | `internal/demo` | Тестовые реализации speech- и LLM-клиентов |
 | `migrations` | Версионированная схема PostgreSQL |
 
@@ -58,11 +103,15 @@ Alice увидит ID, статус и обе даты в UTC. Для `failed` �
 ```bash
 go vet ./...
 go test ./...
-TEST_DATABASE_URL="$DATABASE_URL" go test -race -count=1 ./...
+MEETING_DB_PORT=55434 docker compose -p meeting-tests up -d --wait db
+export TEST_DATABASE_URL='postgres://meeting:meeting@127.0.0.1:55434/meeting_review?sslmode=disable'
+go test -race -count=1 ./...
 ```
 
-Интеграционным тестам нужна тестовая БД с правами на создание схем и расширения `pg_trgm`. Для примера выше подходит локальный контейнер `meeting-review-db`. Тесты создают и удаляют собственные схемы. Сценарий ошибки клиента и остановку воркера можно проверить отдельно:
+Интеграционным тестам нужна тестовая БД с правами на создание схем и расширения `pg_trgm`. Тесты создают и удаляют собственные схемы. Сценарий ошибки клиента и остановку воркера можно проверить отдельно:
 
 ```bash
-TEST_DATABASE_URL="$DATABASE_URL" go test -v -count=1 ./internal/worker -run TestWorkerLimitAndShutdown
+go test -v -count=1 ./internal/worker -run TestWorkerLimitAndShutdown
 ```
+
+После проверок останови тестовую БД командой `docker compose -p meeting-tests down`.

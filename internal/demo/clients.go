@@ -1,12 +1,14 @@
 package demo
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strings"
 )
 
 const Transcript = "На встрече решили, что Анна готовит отчёт к пятнице, а Борис проверяет цифры."
+
 const Summary = "Анна подготовит отчёт к пятнице. Борис проверит цифры."
 
 type LLM struct{}
@@ -34,9 +36,12 @@ func (LLM) Answer(ctx context.Context, question, materials string) (string, erro
 
 type Speech struct{}
 
-func (Speech) Transcribe(ctx context.Context, _ []byte) (string, error) {
+func (Speech) Transcribe(ctx context.Context, file []byte) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
+	}
+	if bytes.Equal(bytes.TrimSpace(file), []byte("demo:summary-error")) {
+		return "Обсудили перенос встречи на четверг.", nil
 	}
 	return Transcript, nil
 }
