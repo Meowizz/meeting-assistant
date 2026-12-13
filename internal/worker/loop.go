@@ -1,3 +1,5 @@
+// Package worker обрабатывает очередь встреч с ограничением параллелизма,
+// таймаутами внешних вызовов и финализацией задач при остановке.
 package worker
 
 import (
@@ -17,6 +19,10 @@ var (
 	errSummary = errors.New("summarization failed")
 )
 
+// Run запускает workers обработчиков. При пустой очереди они ждут idleDelay
+// перед следующей попыткой захвата.
+// После отмены ctx Run дожидается возврата обработчиков, включая попытки
+// записать финальный статус активных задач. Пул закрывает вызывающая сторона.
 func Run(ctx context.Context, pool *pgxpool.Pool, speech SpeechClient, llm LLMClient, workers int, idleDelay time.Duration, logger *slog.Logger) {
 	results := repository.NewJobResults(pool)
 	logger.Info("worker started", "workers", workers)

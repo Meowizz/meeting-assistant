@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// MeetingListItem содержит поля для вывода встречи и её позицию в порядке сортировки.
 type MeetingListItem struct {
 	ID        int64
 	CreatedAt time.Time
@@ -16,8 +17,12 @@ type MeetingListItem struct {
 	FileName  string
 }
 
+// MeetingPageSize задаёт максимальное число встреч в одной странице.
 const MeetingPageSize = 64
 
+// MeetingPage возвращает страницу встреч владельца по убыванию даты создания и ID.
+// Для первой страницы передайте nil вместо before, для следующей — последнюю встречу
+// предыдущей страницы. Непустая phrase ограничивает выборку по тексту транскрипции.
 func MeetingPage(ctx context.Context, conn *pgx.Conn, userID, phrase string, before *MeetingListItem) ([]MeetingListItem, error) {
 	detail := "m.summary"
 	filter := "m.user_id = @user"

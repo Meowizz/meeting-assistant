@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// ClaimedJob содержит идентификаторы задачи и встречи, а также содержимое файла.
 type ClaimedJob struct {
 	ID        int64
 	MeetingID int64
@@ -20,6 +21,10 @@ type transactionBeginner interface {
 	Begin(context.Context) (pgx.Tx, error)
 }
 
+// ClaimNextJob переводит первую свободную задачу из created в processing,
+// пропуская заблокированные строки. При пустой очереди возвращает false и nil.
+// Перед подтверждением захвата проверяет отмену ctx. После этой проверки
+// завершает транзакцию с отдельным таймаутом и возвращает задачу после коммита.
 func ClaimNextJob(ctx context.Context, db transactionBeginner) (ClaimedJob, bool, error) {
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -71,6 +76,7 @@ type jobExecutor interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 }
 
+// JobResults сохраняет результаты обработки и проверяет допустимость переходов статуса.
 type JobResults struct {
 	db jobExecutor
 }
@@ -81,6 +87,8 @@ func (r JobResults) exec(ctx context.Context, statement string, args ...any) (pg
 	return r.db.Exec(ctx, statement, args...)
 }
 
+// SaveTranscript сохраняет транскрипцию и переводит задачу из processing в transcribed
+// одним SQL-оператором.
 func (r JobResults) SaveTranscript(ctx context.Context, jobID, meetingID int64, transcript string) error {
 	const query = `
 		WITH transitioned AS (
@@ -103,6 +111,8 @@ func (r JobResults) SaveTranscript(ctx context.Context, jobID, meetingID int64, 
 	return nil
 }
 
+// SaveSummary сохраняет выжимку и переводит задачу из transcribed в summarized
+// одним SQL-оператором.
 func (r JobResults) SaveSummary(ctx context.Context, jobID, meetingID int64, summary string) error {
 	const query = `
 		WITH transitioned AS (
@@ -125,6 +135,7 @@ func (r JobResults) SaveSummary(ctx context.Context, jobID, meetingID int64, sum
 	return nil
 }
 
+// CompleteJob переводит задачу из summarized в completed.
 func (r JobResults) CompleteJob(ctx context.Context, jobID int64) error {
 	const query = `
 		UPDATE processing_jobs
@@ -140,8 +151,11 @@ func (r JobResults) CompleteJob(ctx context.Context, jobID int64) error {
 	return nil
 }
 
+// ErrJobNotActive означает, что при попытке записать ошибку активная задача не найдена.
 var ErrJobNotActive = errors.New("job is not in an active status")
 
+// FailJob записывает ошибку и переводит активную задачу в failed.
+// Для задачи, которую нельзя перевести в failed, возвращает обёрнутый ErrJobNotActive.
 func (r JobResults) FailJob(ctx context.Context, jobID int64, message string) error {
 	const query = `
 		UPDATE processing_jobs
@@ -157,4 +171,5 @@ func (r JobResults) FailJob(ctx context.Context, jobID int64, message string) er
 	return nil
 }
 
+// NewJobResults создаёт хранилище результатов на переданном соединении или пуле.
 func NewJobResults(db jobExecutor) JobResults { return JobResults{db: db} }

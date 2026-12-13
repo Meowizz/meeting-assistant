@@ -1,3 +1,4 @@
+// Command meeting-assistant запускает CLI или фоновый воркер обработки встреч.
 package main
 
 import (

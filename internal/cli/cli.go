@@ -1,3 +1,4 @@
+// Package cli разбирает команды, настраивает зависимости и выводит результаты.
 package cli
 
 import (
@@ -15,6 +16,10 @@ import (
 	"github.com/Meowizz/meeting-assistant/internal/config"
 )
 
+// Run выполняет одну команду по аргументам без имени программы и возвращает код выхода.
+// Результат записывается в stdout, диагностика и журнал — в stderr.
+// Для операций пользовательских команд Run задаёт дедлайн 20 секунд.
+// Воркер работает до отмены ctx.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flagSet := flag.NewFlagSet("meeting-assistant", flag.ContinueOnError)
 	userID := flagSet.String("user-id", "", "идентификатор пользователя")

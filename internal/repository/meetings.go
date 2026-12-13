@@ -1,3 +1,5 @@
+// Package repository хранит встречи, ограничивает выборки по владельцу
+// и управляет очередью обработки в PostgreSQL.
 package repository
 
 import (
@@ -8,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// CreatedMeeting содержит идентификаторы сохранённых встречи и задачи
+// и признак регистрации нового пользователя.
 type CreatedMeeting struct {
 	MeetingID   int64
 	JobID       int64
@@ -20,6 +24,8 @@ func rollbackTx(ctx context.Context, tx pgx.Tx) {
 	_ = tx.Rollback(rollbackCtx)
 }
 
+// CreateMeeting регистрирует пользователя при необходимости, сохраняет файл
+// и ставит задачу в очередь одной транзакцией.
 func CreateMeeting(ctx context.Context, conn *pgx.Conn, userID, fileName string, fileData []byte) (CreatedMeeting, error) {
 	tx, err := conn.Begin(ctx)
 	if err != nil {
@@ -52,6 +58,7 @@ type jobQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
+// EnsureUser регистрирует пользователя и возвращает true, если создал запись.
 func EnsureUser(ctx context.Context, db jobExecutor, userID string) (bool, error) {
 	result, err := db.Exec(ctx, "INSERT INTO users (id) VALUES ($1) ON CONFLICT (id) DO NOTHING", userID)
 	if err != nil {
@@ -60,6 +67,9 @@ func EnsureUser(ctx context.Context, db jobExecutor, userID string) (bool, error
 	return result.RowsAffected() == 1, nil
 }
 
+// MeetingStatus содержит состояние обработки, время создания встречи
+// и время последнего перехода задачи.
+// ErrorMessage заполнено, когда задача завершилась ошибкой.
 type MeetingStatus struct {
 	MeetingID    int64
 	Status       string
@@ -68,6 +78,7 @@ type MeetingStatus struct {
 	ErrorMessage *string
 }
 
+// GetMeetingStatus возвращает состояние встречи владельца или pgx.ErrNoRows.
 func GetMeetingStatus(ctx context.Context, conn jobQuerier, userID string, meetingID int64) (MeetingStatus, error) {
 	const query = `
 		SELECT m.id, j.status, m.created_at, j.updated_at, j.error_message
@@ -79,6 +90,8 @@ func GetMeetingStatus(ctx context.Context, conn jobQuerier, userID string, meeti
 	return status, err
 }
 
+// GetMeetingTranscript возвращает транскрипцию встречи владельца.
+// Для встречи без готовой транскрипции возвращает nil, для недоступной — pgx.ErrNoRows.
 func GetMeetingTranscript(ctx context.Context, conn jobQuerier, userID string, meetingID int64) (*string, error) {
 	const query = `
 		SELECT transcript
@@ -89,6 +102,9 @@ func GetMeetingTranscript(ctx context.Context, conn jobQuerier, userID string, m
 	return transcript, err
 }
 
+// GetMeetingMaterials возвращает транскрипцию и выжимку встречи владельца.
+// Каждый ещё не сохранённый результат представлен nil.
+// Для недоступной встречи возвращает pgx.ErrNoRows.
 func GetMeetingMaterials(ctx context.Context, conn *pgx.Conn, userID string, meetingID int64) (transcript, summary *string, err error) {
 	err = conn.QueryRow(ctx, `
 		SELECT transcript, summary

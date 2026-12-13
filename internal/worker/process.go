@@ -9,6 +9,8 @@ import (
 	"github.com/Meowizz/meeting-assistant/internal/repository"
 )
 
+// SpeechClient преобразует содержимое файла встречи в текст.
+// Реализация должна учитывать отмену ctx и поддерживать параллельные вызовы.
 type SpeechClient interface {
 	Transcribe(ctx context.Context, fileData []byte) (string, error)
 }
@@ -16,6 +18,8 @@ type SpeechClient interface {
 const speechTimeout = 10 * time.Second
 const summaryTimeout = 10 * time.Second
 
+// LLMClient готовит выжимку и отвечает на вопросы по переданным материалам.
+// Реализация должна учитывать отмену ctx и поддерживать параллельные вызовы.
 type LLMClient interface {
 	Summarize(ctx context.Context, transcript string) (string, error)
 	Answer(ctx context.Context, question, materials string) (string, error)

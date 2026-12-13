@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// IsTemporaryConnectionError распознаёт временные ошибки соединения с PostgreSQL,
+// включая недоступность сервера и сетевые таймауты.
 func IsTemporaryConnectionError(err error) bool {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {

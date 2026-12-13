@@ -98,6 +98,14 @@ go run ./cmd/meeting-assistant --user-id alice list
 
 `load` в одной транзакции регистрирует пользователя и создаёт встречу и задачу. Воркер захватывает свободную задачу через `FOR UPDATE SKIP LOCKED`. Запись каждого результата и переход в соответствующий статус выполняются атомарно. Соединения из пула нужны только во время SQL-запросов.
 
+Контракты пакетов и функций доступны через `go doc`.
+
+```bash
+go doc ./internal/cli Run
+go doc ./internal/worker Run
+go doc ./internal/repository ClaimNextJob
+```
+
 ## Проверки
 
 ```bash

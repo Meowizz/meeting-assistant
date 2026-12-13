@@ -1,3 +1,4 @@
+// Package testdb подготавливает PostgreSQL для интеграционных тестов.
 package testdb
 
 import (
@@ -11,6 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// Setup применяет миграцию в отдельной схеме и возвращает контекст теста,
+// соединение и DSN с путём поиска этой схемы. Схема удаляется после теста.
+// Если TEST_DATABASE_URL не задана, Setup пропускает тест.
 func Setup(t *testing.T) (context.Context, *pgx.Conn, string) {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
