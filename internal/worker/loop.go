@@ -28,9 +28,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, speech SpeechClient, llm LLMCl
 	logger.Info("worker started", "workers", workers)
 	var group sync.WaitGroup
 	for range workers {
-		group.Add(1)
-		go func() {
-			defer group.Done()
+		group.Go(func() {
 			for ctx.Err() == nil {
 				claimCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 				job, ok, err := repository.ClaimNextJob(claimCtx, pool)
@@ -50,7 +48,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, speech SpeechClient, llm LLMCl
 				case <-time.After(idleDelay):
 				}
 			}
-		}()
+		})
 	}
 	group.Wait()
 	logger.Info("worker stopped")
