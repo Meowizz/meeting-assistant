@@ -18,9 +18,20 @@ import (
 
 // Run выполняет одну команду по аргументам без имени программы и возвращает код выхода.
 // Результат записывается в stdout, диагностика и журнал — в stderr.
+// Переданные потоки принадлежат вызывающей стороне.
 // Для операций пользовательских команд Run задаёт дедлайн 20 секунд.
 // Воркер работает до отмены ctx.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return runCommand(ctx, args, func(context.Context) io.Writer { return stdout }, stderr)
+}
+
+// RunProcess выполняет команду с потоками процесса. Точка входа должна завершить
+// процесс после возврата, чтобы операционная система освободила заблокированный stdout.
+func RunProcess(ctx context.Context, args []string) int {
+	return runCommand(ctx, args, processStdout, os.Stderr)
+}
+
+func runCommand(ctx context.Context, args []string, stdoutFor func(context.Context) io.Writer, stderr io.Writer) int {
 	flagSet := flag.NewFlagSet("meeting-assistant", flag.ContinueOnError)
 	userID := flagSet.String("user-id", "", "идентификатор пользователя")
 
@@ -59,6 +70,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+	stdout := stdoutFor(ctx)
 	var err error
 	switch command {
 	case "chat":

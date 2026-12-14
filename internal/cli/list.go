@@ -16,11 +16,6 @@ func printMeetingPages(ctx context.Context, dsn, userID, phrase string, out io.W
 	if phrase != "" {
 		empty, label = "No matching meetings", "Details:"
 	}
-	out, release, err := interruptibleOutput(ctx, out)
-	if err != nil {
-		return err
-	}
-	defer release()
 	var before *repository.MeetingListItem
 	for {
 		if err := ctx.Err(); err != nil {

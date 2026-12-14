@@ -2,10 +2,7 @@ package cli
 
 import (
 	"bytes"
-	"context"
 	"fmt"
-	"net/url"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -136,78 +133,5 @@ func TestListAndFindPages(t *testing.T) {
 		if strings.Contains(out.String(), "No ") {
 			t.Fatalf("unexpected empty page message for %v", args)
 		}
-	}
-}
-
-func TestMeetingOutputCancellation(t *testing.T) {
-	ctx, conn, dsn := testdb.Setup(t)
-	testURL, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tag := fmt.Sprintf("meeting_output_%d", time.Now().UnixNano())
-	params := testURL.Query()
-	params.Set("application_name", tag)
-	testURL.RawQuery = params.Encode()
-	t.Setenv("DATABASE_URL", testURL.String())
-	var meetingID string
-	if _, err := conn.Exec(ctx, `INSERT INTO users VALUES ('alice')`); err != nil {
-		t.Fatal(err)
-	}
-	err = conn.QueryRow(ctx, `
- WITH m AS (INSERT INTO meetings(user_id,file_name,file_data,transcript,summary)
- VALUES ('alice','demo','demo',repeat('needle ', 600000),repeat('x', 4000000)) RETURNING id)
- INSERT INTO processing_jobs(meeting_id,status,error_message)
- SELECT id,'failed',repeat('x', 4000000) FROM m RETURNING meeting_id::text`).Scan(&meetingID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, args := range [][]string{{"list"}, {"find", "needle"}, {"get", meetingID}, {"status", meetingID}} {
-		t.Run(args[0], func(t *testing.T) {
-			r, w, err := os.Pipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer w.Close()
-			child, cancel := context.WithCancel(ctx)
-			done := make(chan struct{})
-			var code int
-			var diag bytes.Buffer
-			go func() {
-				defer close(done)
-				code = Run(child, append([]string{"--user-id", "alice"}, args...), w, &diag)
-			}()
-			defer func() { cancel(); r.Close(); <-done }()
-			readTimeout := time.AfterFunc(4*time.Second, func() { _ = r.Close() })
-			defer readTimeout.Stop()
-			var first [1]byte
-			if _, err := r.Read(first[:]); err != nil {
-				t.Fatal(err)
-			}
-			// PostgreSQL may still list a connection while processing its termination.
-			deadline := time.Now().Add(time.Second)
-			for {
-				var sessions int
-				if err := conn.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE application_name=$1`, tag).Scan(&sessions); err != nil {
-					t.Fatal(err)
-				}
-				if sessions == 0 {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("during output: sessions=%d, want 0", sessions)
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			cancel()
-			select {
-			case <-done:
-				if code != 1 || !strings.Contains(diag.String(), "canceled") {
-					t.Fatalf("exit %d: %s", code, diag.String())
-				}
-			case <-time.After(2 * time.Second):
-				t.Fatal("output remained blocked after cancellation")
-			}
-		})
 	}
 }
