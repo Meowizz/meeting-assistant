@@ -1,0 +1,28 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: meeting_review
+      POSTGRES_USER: meeting
+      POSTGRES_PASSWORD: meeting
+    ports:
+      - "127.0.0.1:${MEETING_DB_PORT:-55433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./migrations/000001_init.up.sql:/docker-entrypoint-initdb.d/001-init.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "meeting", "-d", "meeting_review"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  worker:
+    build: .
+    environment:
+      DATABASE_URL: postgres://meeting:meeting@db:5432/meeting_review?sslmode=disable
+    depends_on:
+      db:
+        condition: service_healthy
+    stop_grace_period: 30s
+
+volumes:
+  pgdata:
